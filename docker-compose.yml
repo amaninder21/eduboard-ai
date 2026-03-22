@@ -1,0 +1,161 @@
+version: "3.9"
+
+services:
+  # ── Infrastructure ──────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: eduboard
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 5
+
+  # ── Gateway ──────────────────────────────────────────────────
+  gateway:
+    image: nginx:alpine
+    ports:
+      - "8080:80"
+    volumes:
+      - ./gateway/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - auth-service
+      - user-service
+      - session-service
+      - ai-service
+      - quiz-service
+      - storage-service
+
+  # ── Microservices ────────────────────────────────────────────
+  auth-service:
+    build:
+      context: ./services/auth-service
+      dockerfile: ../../infra/docker/service.Dockerfile
+    env_file: .env
+    environment:
+      PORT: 4001
+    ports:
+      - "4001:4001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  user-service:
+    build:
+      context: ./services/user-service
+      dockerfile: ../../infra/docker/service.Dockerfile
+    env_file: .env
+    environment:
+      PORT: 4002
+    ports:
+      - "4002:4002"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  session-service:
+    build:
+      context: ./services/session-service
+      dockerfile: ../../infra/docker/service.Dockerfile
+    env_file: .env
+    environment:
+      PORT: 4003
+    ports:
+      - "4003:4003"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  realtime-service:
+    build:
+      context: ./services/realtime-service
+      dockerfile: ../../infra/docker/service.Dockerfile
+    env_file: .env
+    environment:
+      PORT: 4004
+    ports:
+      - "4004:4004"
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  ai-service:
+    build:
+      context: ./services/ai-service
+      dockerfile: ../../infra/docker/service.Dockerfile
+    env_file: .env
+    environment:
+      PORT: 4005
+    ports:
+      - "4005:4005"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  quiz-service:
+    build:
+      context: ./services/quiz-service
+      dockerfile: ../../infra/docker/service.Dockerfile
+    env_file: .env
+    environment:
+      PORT: 4006
+    ports:
+      - "4006:4006"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  storage-service:
+    build:
+      context: ./services/storage-service
+      dockerfile: ../../infra/docker/service.Dockerfile
+    env_file: .env
+    environment:
+      PORT: 4007
+    ports:
+      - "4007:4007"
+    restart: unless-stopped
+
+  # ── Frontend ─────────────────────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: ../infra/docker/frontend.Dockerfile
+    env_file: .env
+    ports:
+      - "3000:3000"
+    depends_on:
+      - gateway
+    restart: unless-stopped
+
+volumes:
+  pgdata:

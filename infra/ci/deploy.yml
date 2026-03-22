@@ -1,0 +1,99 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  AWS_REGION: ap-south-1
+  ECR_REGISTRY: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.ap-south-1.amazonaws.com
+
+jobs:
+  # ── Lint & type-check all services ─────────────────────────
+  lint:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        service: [frontend, auth-service, user-service, session-service, realtime-service, ai-service, quiz-service, storage-service]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: npm, cache-dependency-path: "${{ matrix.service == 'frontend' && 'frontend' || format('services/{0}', matrix.service) }}/package-lock.json" }
+      - run: npm ci
+        working-directory: ${{ matrix.service == 'frontend' && 'frontend' || format('services/{0}', matrix.service) }}
+      - run: npm run lint
+        working-directory: ${{ matrix.service == 'frontend' && 'frontend' || format('services/{0}', matrix.service) }}
+      - run: npm run build
+        working-directory: ${{ matrix.service == 'frontend' && 'frontend' || format('services/{0}', matrix.service) }}
+
+  # ── Build & push Docker images ──────────────────────────────
+  build-and-push:
+    needs: lint
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      matrix:
+        include:
+          - service: frontend
+            context: ./frontend
+            dockerfile: ./infra/docker/frontend.Dockerfile
+          - service: auth-service
+            context: ./services/auth-service
+            dockerfile: ./infra/docker/service.Dockerfile
+          - service: user-service
+            context: ./services/user-service
+            dockerfile: ./infra/docker/service.Dockerfile
+          - service: session-service
+            context: ./services/session-service
+            dockerfile: ./infra/docker/service.Dockerfile
+          - service: realtime-service
+            context: ./services/realtime-service
+            dockerfile: ./infra/docker/service.Dockerfile
+          - service: ai-service
+            context: ./services/ai-service
+            dockerfile: ./infra/docker/service.Dockerfile
+          - service: quiz-service
+            context: ./services/quiz-service
+            dockerfile: ./infra/docker/service.Dockerfile
+          - service: storage-service
+            context: ./services/storage-service
+            dockerfile: ./infra/docker/service.Dockerfile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+      - uses: aws-actions/amazon-ecr-login@v2
+      - name: Build and push ${{ matrix.service }}
+        run: |
+          IMAGE_URI=${{ env.ECR_REGISTRY }}/eduboard-${{ matrix.service }}:${{ github.sha }}
+          docker build -f ${{ matrix.dockerfile }} -t $IMAGE_URI ${{ matrix.context }}
+          docker push $IMAGE_URI
+          echo "IMAGE_URI=$IMAGE_URI" >> $GITHUB_ENV
+
+  # ── Deploy to ECS ────────────────────────────────────────────
+  deploy:
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Deploy all services to ECS
+        run: |
+          SERVICES=(frontend auth-service user-service session-service realtime-service ai-service quiz-service storage-service)
+          for svc in "${SERVICES[@]}"; do
+            aws ecs update-service \
+              --cluster eduboard-prod \
+              --service $svc \
+              --force-new-deployment \
+              --region ${{ env.AWS_REGION }}
+          done
